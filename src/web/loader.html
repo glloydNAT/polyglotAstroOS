@@ -88,6 +88,8 @@
   let muted = false;
   let booted = false;
   let consoleActivated = false;
+  let consoleTxQueue = "";
+  let consoleTxTimer = null;
   let emuModule = null;
   let selectedFile = null;
 
@@ -184,6 +186,22 @@
     }
   }
 
+  function drainConsoleQueue() {
+    if (!emuModule || !emuModule._console_queue_char || consoleTxQueue.length === 0) {
+      consoleTxTimer = null;
+      return;
+    }
+    emuModule._console_queue_char(consoleTxQueue.charCodeAt(0));
+    consoleTxQueue = consoleTxQueue.slice(1);
+    consoleTxTimer = setTimeout(drainConsoleQueue, 12);
+  }
+
+  function sendConsoleStrPaced(str) {
+    if (!emuModule || !emuModule._console_queue_char) return;
+    consoleTxQueue += str;
+    if (!consoleTxTimer) drainConsoleQueue();
+  }
+
   function pushCoordsToGuest() {
     if (!booted || !emuModule || !emuModule._console_queue_char) return;
     const lat = parseFloat(inpLat.value);
@@ -195,16 +213,15 @@
     }
     const latStr = lat.toFixed(4);
     const lonStr = lon.toFixed(4);
-    const cmd = "mkdir -p /run && printf 'lat=" + latStr + "\\nlon=" + lonStr +
-                "\\n' > /run/astro-clock.conf && kill -HUP $(pidof astro-clock 2>/dev/null) 2>/dev/null || true\r";
+    const cmd = "echo -e 'lat=" + latStr + "\\nlon=" + lonStr + "'>/run/astro-clock.conf\r";
     const sendCmd = function () {
-      sendConsoleStr(cmd);
+      sendConsoleStrPaced(cmd);
       statusEl.textContent = "GPS sent (" + latStr + ", " + lonStr + ")";
     };
     if (!consoleActivated) {
       consoleActivated = true;
       sendConsoleStr("\r");
-      setTimeout(sendCmd, 250);
+      setTimeout(sendCmd, 350);
     } else {
       sendCmd();
     }
