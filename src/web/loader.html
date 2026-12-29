@@ -1,0 +1,386 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Polyglot Astrological Clock OS</title>
+<style>
+  :root{--bg:#070b16;--panel:#0e1528;--border:#243354;--text:#e6ecff;--muted:#8a99bf;--gold:#ffd166;--cyan:#4cc9f0;--ok:#06d6a0;--err:#ff5a5f}
+  *{box-sizing:border-box}
+  body{margin:0;padding:16px;background:var(--bg);color:var(--text);font:0/0 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;display:flex;flex-direction:column;align-items:center;gap:12px}
+  h1{margin:0;font-size:16px;line-height:1.3;letter-spacing:.06em;color:var(--gold)}
+  .wrap{width:100%;max-width:720px;display:flex;flex-direction:column;gap:10px;font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+  .controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;background:var(--panel);border:1px solid var(--border);border-radius:6px;padding:10px}
+  .controls label{display:flex;align-items:center;gap:4px;color:var(--muted);font-size:12px}
+  .controls input[type=number]{width:82px;background:#080d1a;border:1px solid var(--border);color:var(--text);padding:4px 6px;border-radius:4px;font:inherit}
+  button{background:#1b2c52;color:var(--text);border:1px solid #35508a;border-radius:4px;padding:6px 12px;font:inherit;cursor:pointer}
+  button:hover{background:#253d70}
+  button.primary{background:#2d5b88;border-color:var(--cyan);color:#fff;font-weight:700}
+  button:disabled{opacity:.5;cursor:not-allowed}
+  #status{font-size:12px;color:var(--cyan);margin-left:auto}
+  .screen{background:#000;border:1px solid var(--border);border-radius:6px;overflow:hidden;display:flex;justify-content:center}
+  canvas{display:block;width:100%;max-width:640px;height:auto;aspect-ratio:4/3;image-rendering:pixelated}
+  details{background:var(--panel);border:1px solid var(--border);border-radius:6px;padding:8px}
+  summary{cursor:pointer;color:var(--gold);user-select:none;font-size:12px}
+  #term{margin:8px 0 0;padding:8px;background:#050811;border:1px solid #1b2742;border-radius:4px;height:210px;overflow-y:auto;white-space:pre-wrap;word-break:break-word;font-size:12px;color:#cde3ff;outline:none}
+  #term:focus{border-color:var(--cyan)}
+  .hint{font-size:11px;color:var(--muted);margin-top:4px}
+  .ok{color:var(--ok)} .err{color:var(--err)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>POLYGLOT ASTROLOGICAL CLOCK OS (RISC-V / WASM)</h1>
+  <div class="controls">
+    <button id="btnBoot" class="primary">Boot</button>
+    <button id="btnGeo" type="button">Use GPS</button>
+    <button id="btnMute" type="button" disabled>Mute MIDI</button>
+    <label>Lat <input id="inpLat" type="number" step="0.0001" value="40.7128"></label>
+    <label>Lon <input id="inpLon" type="number" step="0.0001" value="-74.0060"></label>
+    <span id="status">Ready</span>
+  </div>
+  <div class="screen">
+    <canvas id="fb" width="640" height="480"></canvas>
+  </div>
+  <details open>
+    <summary>hvc0 Serial Console &amp; Boot Log (click terminal and press Enter for BusyBox shell)</summary>
+    <pre id="term" tabindex="0" aria-label="hvc0 serial console"></pre>
+    <div class="hint">Type directly inside the terminal panel once Linux boots. <code>astro-clock</code> stays running on the framebuffer above.</div>
+  </details>
+</div>
+
+<script>
+/*__TINYSYNTH_JS__*/
+</script>
+<script>
+/*__TINYEMU_JS__*/
+</script>
+<script>
+(function () {
+  "use strict";
+
+  const EXPECTED_HASHES = /*__EXPECTED_HASHES_JSON__*/ {};
+
+  const btnBoot = document.getElementById("btnBoot");
+  const btnGeo  = document.getElementById("btnGeo");
+  const btnMute = document.getElementById("btnMute");
+  const inpLat  = document.getElementById("inpLat");
+  const inpLon  = document.getElementById("inpLon");
+  const statusEl = document.getElementById("status");
+  const termEl  = document.getElementById("term");
+  const canvas  = document.getElementById("fb");
+  const ctx2d   = canvas.getContext("2d");
+  const imgData = ctx2d.createImageData(canvas.width, canvas.height);
+
+  let audioCtx = null;
+  let synth = null;
+  let muted = false;
+  let booted = false;
+  let emuModule = null;
+
+  function logLine(text, cls) {
+    const span = document.createElement("span");
+    if (cls) span.className = cls;
+    span.textContent = text + "\n";
+    termEl.appendChild(span);
+    termEl.scrollTop = termEl.scrollHeight;
+  }
+
+  function appendConsoleText(str) {
+    const clean = str.replace(/\r/g, "");
+    termEl.appendChild(document.createTextNode(clean));
+    if (termEl.textContent.length > 40000) {
+      termEl.textContent = termEl.textContent.slice(-30000);
+    }
+    termEl.scrollTop = termEl.scrollHeight;
+  }
+
+  /* Framebuffer & hvc0 hooks called from tinyemu.js */
+  const utf8Dec = new TextDecoder("utf-8", { fatal: false });
+  window.__polyglotConsoleWrite = function (bytes) {
+    appendConsoleText(utf8Dec.decode(bytes, { stream: true }));
+  };
+  window.__polyglotConsoleSize = function () { return [80, 24]; };
+  window.__polyglotFBRefresh = function (HEAPU32, _HEAPU8, dataPtr, x, y, w, h, stride) {
+    const dst = imgData.data;
+    const cw = canvas.width;
+    let srcRow = dataPtr;
+    let dstRow = (y * cw + x) * 4;
+    for (let j = 0; j < h; j++) {
+      let s = srcRow >> 2;
+      let d = dstRow;
+      for (let i = 0; i < w; i++) {
+        const v = HEAPU32[s + i];
+        dst[d]     = (v >> 16) & 0xff;
+        dst[d + 1] = (v >> 8) & 0xff;
+        dst[d + 2] = v & 0xff;
+        dst[d + 3] = 0xff;
+        d += 4;
+      }
+      srcRow += stride;
+      dstRow += cw * 4;
+    }
+    ctx2d.putImageData(imgData, 0, 0, x, y, w, h);
+  };
+
+  /* Forward keyboard input from #term to TinyEMU hvc0 console */
+  termEl.addEventListener("keydown", function (ev) {
+    if (!emuModule || !emuModule._console_queue_char) return;
+    let seq = null;
+    if (ev.ctrlKey && ev.key.length === 1) {
+      const code = ev.key.toUpperCase().charCodeAt(0) - 64;
+      if (code >= 1 && code <= 26) seq = String.fromCharCode(code);
+    } else if (ev.key === "Enter") {
+      seq = "\r";
+    } else if (ev.key === "Backspace") {
+      seq = "\x7f";
+    } else if (ev.key === "Tab") {
+      seq = "\t";
+    } else if (ev.key === "Escape") {
+      seq = "\x1b";
+    } else if (ev.key === "ArrowUp") {
+      seq = "\x1b[A";
+    } else if (ev.key === "ArrowDown") {
+      seq = "\x1b[B";
+    } else if (ev.key === "ArrowRight") {
+      seq = "\x1b[C";
+    } else if (ev.key === "ArrowLeft") {
+      seq = "\x1b[D";
+    } else if (ev.key.length === 1 && !ev.metaKey && !ev.altKey) {
+      seq = ev.key;
+    }
+    if (seq !== null) {
+      ev.preventDefault();
+      for (let i = 0; i < seq.length; i++) {
+        emuModule._console_queue_char(seq.charCodeAt(i));
+      }
+    }
+  });
+
+  btnGeo.addEventListener("click", function () {
+    if (!navigator.geolocation) {
+      statusEl.textContent = "Geolocation unavailable; using defaults";
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      function (pos) {
+        inpLat.value = pos.coords.latitude.toFixed(4);
+        inpLon.value = pos.coords.longitude.toFixed(4);
+        statusEl.textContent = "GPS coordinates set";
+      },
+      function () {
+        statusEl.textContent = "GPS declined; using defaults";
+      }
+    );
+  });
+
+  btnMute.addEventListener("click", function () {
+    if (!synth) return;
+    muted = !muted;
+    if (typeof synth.setMasterVol === "function") synth.setMasterVol(muted ? 0 : 0.45);
+    btnMute.textContent = muted ? "Unmute MIDI" : "Mute MIDI";
+  });
+
+  /* Minimal ZIP reader for trailing polyglot archive (offsets already shifted to file start) */
+  async function extractZipEntries(buf) {
+    const u8 = new Uint8Array(buf);
+    const dv = new DataView(buf);
+    let eocdOff = -1;
+    const minOff = Math.max(0, u8.length - 65558);
+    for (let i = u8.length - 22; i >= minOff; i--) {
+      if (dv.getUint32(i, true) === 0x06054b50) { eocdOff = i; break; }
+    }
+    if (eocdOff < 0) throw new Error("ZIP EOCD signature not found");
+    const totalEntries = dv.getUint16(eocdOff + 10, true);
+    const cdOffset = dv.getUint32(eocdOff + 16, true);
+    const dec = new TextDecoder("utf-8");
+    const out = {};
+    let p = cdOffset;
+    for (let i = 0; i < totalEntries; i++) {
+      if (dv.getUint32(p, true) !== 0x02014b50) throw new Error("Invalid ZIP Central Directory entry");
+      const method = dv.getUint16(p + 10, true);
+      const compSize = dv.getUint32(p + 20, true);
+      const nameLen = dv.getUint16(p + 28, true);
+      const extraLen = dv.getUint16(p + 30, true);
+      const commentLen = dv.getUint16(p + 32, true);
+      const lfhOff = dv.getUint32(p + 42, true);
+      const name = dec.decode(u8.subarray(p + 46, p + 46 + nameLen));
+      p += 46 + nameLen + extraLen + commentLen;
+
+      if (dv.getUint32(lfhOff, true) !== 0x04034b50) throw new Error("Invalid ZIP Local File Header for " + name);
+      const lfhNameLen = dv.getUint16(lfhOff + 26, true);
+      const lfhExtraLen = dv.getUint16(lfhOff + 28, true);
+      const dataStart = lfhOff + 30 + lfhNameLen + lfhExtraLen;
+      const compBytes = u8.subarray(dataStart, dataStart + compSize);
+
+      if (method === 0) {
+        out[name] = compBytes.slice().buffer;
+      } else if (method === 8) {
+        const ds = new DecompressionStream("deflate-raw");
+        const w = ds.writable.getWriter();
+        w.write(compBytes);
+        w.close();
+        out[name] = await new Response(ds.readable).arrayBuffer();
+      } else {
+        throw new Error("Unsupported ZIP method " + method + " for " + name);
+      }
+    }
+    return out;
+  }
+
+  async function sha256Hex(arrayBuffer) {
+    const digest = await crypto.subtle.digest("SHA-256", arrayBuffer);
+    const bytes = new Uint8Array(digest);
+    let hex = "";
+    for (let i = 0; i < bytes.length; i++) hex += bytes[i].toString(16).padStart(2, "0");
+    return hex;
+  }
+
+  async function decodeLZMA(unlzmaInst, compressedBuf) {
+    const ex = unlzmaInst.exports;
+    const src = new Uint8Array(compressedBuf);
+    const base = ex.unlzma_get_heap_base();
+    const outSize = ex.unlzma_get_size(base, src.length);
+    /* Write header check after copying src */
+    const ensureCap = (neededBytes) => {
+      if (neededBytes > ex.memory.buffer.byteLength) {
+        const pages = Math.ceil((neededBytes - ex.memory.buffer.byteLength) / 65536);
+        ex.memory.grow(pages);
+      }
+    };
+    ensureCap(base + src.length + 64);
+    new Uint8Array(ex.memory.buffer).set(src, base);
+    let knownSize = ex.unlzma_get_size(base, src.length);
+    let dstCap = (knownSize !== 0xFFFFFFFF && knownSize > 0) ? knownSize : (24 * 1024 * 1024);
+    const dst = (base + src.length + 15) & ~15;
+    ensureCap(dst + dstCap + 64);
+    new Uint8Array(ex.memory.buffer).set(src, base);
+    const got = ex.unlzma_decode(base, src.length, dst, dstCap);
+    if (got < 0) throw new Error("unlzma_decode failed with code " + got);
+    return new Uint8Array(ex.memory.buffer, dst, got).slice();
+  }
+
+  btnBoot.addEventListener("click", async function () {
+    if (booted) return;
+
+    /* 1. SYNCHRONOUSLY create/resume AudioContext FIRST (before any await) to keep autoplay gesture token! */
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!audioCtx) audioCtx = new AudioCtx();
+      if (audioCtx.state === "suspended") audioCtx.resume();
+      if (typeof WebAudioTinySynth !== "undefined") {
+        synth = new WebAudioTinySynth({ quality: 0, useReverb: 0 });
+        synth.setAudioContext(audioCtx);
+        if (typeof synth.setMasterVol === "function") synth.setMasterVol(0.45);
+        window.__polyglotAudioCtx = audioCtx;
+        window.__polyglotSynth = synth;
+      }
+    } catch (e) {
+      logLine("Audio init warning: " + e.message, "err");
+    }
+
+    booted = true;
+    btnBoot.disabled = true;
+    statusEl.textContent = "Unpacking...";
+    termEl.textContent = "";
+    logLine("=== Polyglot Astrological Clock OS Boot ===");
+
+    try {
+      /* 2. Fetch self and extract trailing ZIP */
+      const resp = await fetch(location.href);
+      if (!resp.ok) throw new Error("Failed to read polyglot container: HTTP " + resp.status);
+      const selfBuf = await resp.arrayBuffer();
+      const entries = await extractZipEntries(selfBuf);
+
+      /* 3. Verify full 64-hex SHA-256 checksums before instantiating Wasm or booting */
+      statusEl.textContent = "Verifying SHA-256...";
+      const required = Object.keys(EXPECTED_HASHES);
+      if (required.length === 0) throw new Error("Missing EXPECTED_HASHES manifest");
+      for (const name of required) {
+        const buf = entries[name];
+        if (!buf) {
+          logLine("SHA-256 " + name + ": FAIL (missing from archive)", "err");
+          throw new Error("Missing payload component: " + name);
+        }
+        const actual = await sha256Hex(buf);
+        const expected = EXPECTED_HASHES[name];
+        if (actual !== expected) {
+          logLine("SHA-256 " + name + ": FAIL (" + actual + " != " + expected + ")", "err");
+          throw new Error("SHA-256 mismatch for " + name + " — boot halted!");
+        }
+        logLine("SHA-256 " + name + ": OK (" + buf.byteLength + " B)", "ok");
+      }
+
+      /* 4. Start MIDI playback */
+      if (synth && entries["age_of_aquarius.mid"]) {
+        synth.loadMIDI(entries["age_of_aquarius.mid"]);
+        synth.playMIDI();
+        btnMute.disabled = false;
+        logLine("MIDI: playing age_of_aquarius.mid (AudioContext: " + audioCtx.state + ")", "ok");
+      }
+
+      /* 5. Decompress BIOS, Kernel, Initrd via unlzma.wasm */
+      statusEl.textContent = "Decompressing LZMA...";
+      const { instance: unlzmaInst } = await WebAssembly.instantiate(entries["unlzma.wasm"], {});
+      const biosBytes   = await decodeLZMA(unlzmaInst, entries["fw_jump.bin.lzma"]);
+      const kernelBytes = await decodeLZMA(unlzmaInst, entries["Image.lzma"]);
+      const initrdBytes = await decodeLZMA(unlzmaInst, entries["rootfs.cpio.lzma"]);
+      logLine("LZMA: bios=" + biosBytes.length + " B, kernel=" + kernelBytes.length + " B, initrd=" + initrdBytes.length + " B", "ok");
+
+      /* 6. Instantiate TinyEMU Wasm & boot Linux */
+      statusEl.textContent = "Booting RISC-V Linux...";
+      const tinyemuWasmBytes = new Uint8Array(entries["tinyemu.wasm"]);
+      emuModule = await createTinyEMU({
+        instantiateWasm: function (imports, receiveInstance) {
+          WebAssembly.instantiate(tinyemuWasmBytes, imports).then(function (res) {
+            receiveInstance(res.instance, res.module);
+          }).catch(function (e) {
+            logLine("ERROR: tinyemu.wasm instantiate failed: " + e.message, "err");
+          });
+          return {};
+        },
+        print: function (txt) { appendConsoleText(txt + "\n"); },
+        printErr: function (txt) { appendConsoleText(txt + "\n"); },
+      });
+
+      const allocAndCopy = (u8) => {
+        const ptr = emuModule._malloc(u8.length);
+        emuModule.HEAPU8.set(u8, ptr);
+        return ptr;
+      };
+      const biosPtr   = allocAndCopy(biosBytes);
+      const kernelPtr = allocAndCopy(kernelBytes);
+      const initrdPtr = allocAndCopy(initrdBytes);
+
+      const epoch = Math.floor(Date.now() / 1000);
+      const tzOff = new Date().getTimezoneOffset();
+      const lat = parseFloat(inpLat.value);
+      const lon = parseFloat(inpLon.value);
+      const latOk = Number.isFinite(lat) ? lat.toFixed(4) : "40.7128";
+      const lonOk = Number.isFinite(lon) ? lon.toFixed(4) : "-74.0060";
+      const cmdline = "console=hvc0 earlycon=uart8250,mmio,0x10000000 astro_epoch=" + epoch +
+                      " astro_tz=" + tzOff +
+                      " astro_lat=" + latOk +
+                      " astro_lon=" + lonOk;
+      const cmdLen = emuModule.lengthBytesUTF8(cmdline) + 1;
+      const cmdPtr = emuModule._malloc(cmdLen);
+      emuModule.stringToUTF8(cmdline, cmdPtr, cmdLen);
+
+      logLine("Booting Linux: " + cmdline);
+      emuModule._vm_start_mem(
+        biosPtr, biosBytes.length,
+        kernelPtr, kernelBytes.length,
+        initrdPtr, initrdBytes.length,
+        64, cmdPtr, 640, 480
+      );
+      statusEl.textContent = "Running (64 MB RAM)";
+    } catch (err) {
+      statusEl.textContent = "Boot halted";
+      logLine("ERROR: " + err.message, "err");
+      console.error(err);
+    }
+  });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,1 @@
+source "$BR2_EXTERNAL_POLYGLOT_OS_PATH/package/astro-clock/Config.in"

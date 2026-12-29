@@ -1,0 +1,27 @@
+# OS metadata
+.DS_Store
+Thumbs.db
+
+# Cloned upstream repositories (fetched during build)
+vendor/
+third_party/
+
+# Build outputs and generated artifacts
+dist/
+build/
+**/build/
+*.o
+*.d
+*.a
+*.elf
+*.bin
+*.cpio
+*.lzma
+*.wasm
+
+# Local Python cache
+__pycache__/
+*.py[cod]
+
+# Local prompt docs
+prompts/

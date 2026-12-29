@@ -1,0 +1,7 @@
+# BusyBox inittab for dual-display boot:
+# - astro-clock renders to /dev/fb0 (started in background by rcS)
+# - interactive BusyBox shell runs on hvc0
+::sysinit:/etc/init.d/rcS
+hvc0::askfirst:/bin/sh
+::ctrlaltdel:/sbin/reboot
+::shutdown:/bin/umount -a -r

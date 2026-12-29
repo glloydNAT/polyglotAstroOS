@@ -1,0 +1,5 @@
+config BR2_PACKAGE_ASTRO_CLOCK
+	bool "astro-clock"
+	help
+	  Direct /dev/fb0 circular astrological wheel and ephemeris clock
+	  compiled with musl and ephemera (no X11/SDL/FreeType).
