@@ -4,7 +4,7 @@ A single-file **PNG + HTML + ZIP polyglot** (~2.64 MiB) that:
 - Displays as a valid 512×512 PNG cover image (`dist/astro-clock-os.png`).
 - Opens as a self-contained web app when renamed/served as `.html` (`dist/astro-clock-os.html`).
 - Extracts cleanly as a ZIP archive (`7z t` / `tar -tf`).
-- Verifies full 64-hex SHA-256 checksums for every payload component at boot via Web Crypto before instantiating WebAssembly or booting Linux.
+- Verifies full 64-hex SHA-256 checksums for every payload component at boot via Web Crypto (with a built-in pure-JS SHA-256 fallback when `crypto.subtle` is unavailable on `file://`) before instantiating WebAssembly or booting Linux.
 - Decompresses OpenSBI, Linux, and the `initramfs` in the browser using a standalone `unlzma.wasm` decoder (~8.5 KB).
 - Boots a minimal **RISC-V 32-bit `musl` Linux 6.6.63** system inside a stripped **TinyEMU** WebAssembly VM (64 MB guest RAM).
 - Renders a live circular zodiac wheel (`Placidus` houses, 12 signs, 11 bodies, aspect lines, planetary table with retrograde flags, lunar phase bar, and next upcoming eclipse) directly to `/dev/fb0` (`simplefb` → `<canvas>`).
@@ -72,7 +72,19 @@ Outputs:
 
 ## Running Locally
 
-Copy the polyglot to `.html` without modifying its bytes and serve `dist/` over HTTP (so `fetch(location.href)` and `crypto.subtle.digest` run in a secure `localhost` context):
+### Option 1: Directly from `file://` (no server)
+
+Open `dist/astro-clock-os.html` directly in your browser. Because browsers block `fetch(location.href)` on `file://` origins, a compact file-loader bar appears automatically:
+
+1. Select or drag-and-drop `astro-clock-os.html` (or `astro-clock-os.png`) onto the page.
+2. Optionally adjust latitude/longitude (or click **Use GPS**).
+3. Click **Boot**.
+
+All 6 SHA-256 checksums are still verified before Wasm instantiation (using `crypto.subtle` when available, or the built-in pure-JS SHA-256 fallback otherwise).
+
+### Option 2: Over local HTTP (zero-prompt auto-fetch)
+
+Copy the polyglot to `.html` without modifying its bytes and serve `dist/` over HTTP:
 
 ```bash
 cp dist/astro-clock-os.png dist/astro-clock-os.html
