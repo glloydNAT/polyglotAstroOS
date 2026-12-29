@@ -87,6 +87,7 @@
   let synth = null;
   let muted = false;
   let booted = false;
+  let consoleActivated = false;
   let emuModule = null;
   let selectedFile = null;
 
@@ -176,6 +177,39 @@
     ctx2d.putImageData(imgData, 0, 0, x, y, w, h);
   };
 
+  function sendConsoleStr(str) {
+    if (!emuModule || !emuModule._console_queue_char) return;
+    for (let i = 0; i < str.length; i++) {
+      emuModule._console_queue_char(str.charCodeAt(i));
+    }
+  }
+
+  function pushCoordsToGuest() {
+    if (!booted || !emuModule || !emuModule._console_queue_char) return;
+    const lat = parseFloat(inpLat.value);
+    const lon = parseFloat(inpLon.value);
+    if (!Number.isFinite(lat) || lat < -90 || lat > 90 ||
+        !Number.isFinite(lon) || lon < -180 || lon > 180) {
+      statusEl.textContent = "Invalid lat/lon range";
+      return;
+    }
+    const latStr = lat.toFixed(4);
+    const lonStr = lon.toFixed(4);
+    const cmd = "mkdir -p /run && printf 'lat=" + latStr + "\\nlon=" + lonStr +
+                "\\n' > /run/astro-clock.conf && kill -HUP $(pidof astro-clock 2>/dev/null) 2>/dev/null || true\r";
+    const sendCmd = function () {
+      sendConsoleStr(cmd);
+      statusEl.textContent = "GPS sent (" + latStr + ", " + lonStr + ")";
+    };
+    if (!consoleActivated) {
+      consoleActivated = true;
+      sendConsoleStr("\r");
+      setTimeout(sendCmd, 250);
+    } else {
+      sendCmd();
+    }
+  }
+
   /* Forward keyboard input from #term to TinyEMU hvc0 console */
   termEl.addEventListener("keydown", function (ev) {
     if (!emuModule || !emuModule._console_queue_char) return;
@@ -185,6 +219,7 @@
       if (code >= 1 && code <= 26) seq = String.fromCharCode(code);
     } else if (ev.key === "Enter") {
       seq = "\r";
+      consoleActivated = true;
     } else if (ev.key === "Backspace") {
       seq = "\x7f";
     } else if (ev.key === "Tab") {
@@ -204,11 +239,12 @@
     }
     if (seq !== null) {
       ev.preventDefault();
-      for (let i = 0; i < seq.length; i++) {
-        emuModule._console_queue_char(seq.charCodeAt(i));
-      }
+      sendConsoleStr(seq);
     }
   });
+
+  inpLat.addEventListener("change", pushCoordsToGuest);
+  inpLon.addEventListener("change", pushCoordsToGuest);
 
   btnGeo.addEventListener("click", function () {
     if (!navigator.geolocation) {
@@ -219,7 +255,11 @@
       function (pos) {
         inpLat.value = pos.coords.latitude.toFixed(4);
         inpLon.value = pos.coords.longitude.toFixed(4);
-        statusEl.textContent = "GPS coordinates set";
+        if (booted && emuModule && emuModule._console_queue_char) {
+          pushCoordsToGuest();
+        } else {
+          statusEl.textContent = "GPS coordinates set";
+        }
       },
       function () {
         statusEl.textContent = "GPS declined; using defaults";

@@ -15,6 +15,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -93,16 +94,24 @@ typedef struct {
     size_t line_len;
 } Framebuf;
 
+#define CONFIG_PATH "/run/astro-clock.conf"
+
 typedef struct {
     int64_t base_epoch;
     int tz_offset_min; /* JS getTimezoneOffset(): UTC - local in minutes */
     double lat_deg;
     double lon_deg;
     struct timespec mono_start;
+    int cfg_has_file;
+    struct timespec cfg_mtime;
+    off_t cfg_size;
+    ino_t cfg_ino;
 } BootConfig;
 
 static volatile sig_atomic_t g_running = 1;
+static volatile sig_atomic_t g_reload = 0;
 static void on_sig(int sig) { (void)sig; g_running = 0; }
+static void on_hup(int sig) { (void)sig; g_reload = 1; }
 
 /* ---- low-level drawing primitives ---- */
 
@@ -231,6 +240,7 @@ static void civil_from_epoch(int64_t epoch_sec, int *yr, int *mo, int *da,
 }
 
 static void parse_cmdline(BootConfig *cfg) {
+    memset(cfg, 0, sizeof(*cfg));
     cfg->base_epoch = (int64_t)time(NULL);
     cfg->tz_offset_min = 0;
     cfg->lat_deg = 40.7128;   /* fallback: NYC */
@@ -248,6 +258,91 @@ static void parse_cmdline(BootConfig *cfg) {
         if ((p = strstr(line, "astro_lon=")))   cfg->lon_deg = strtod(p + 10, NULL);
     }
     fclose(f);
+}
+
+static char *trim_ws(char *s) {
+    while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') s++;
+    size_t len = strlen(s);
+    while (len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\t' ||
+                       s[len - 1] == '\r' || s[len - 1] == '\n')) {
+        s[--len] = '\0';
+    }
+    return s;
+}
+
+static int parse_config_file(BootConfig *cfg, const char *path, int force) {
+    struct stat st;
+    if (stat(path, &st) != 0) {
+        cfg->cfg_has_file = 0;
+        return 0;
+    }
+
+    if (!force && cfg->cfg_has_file &&
+        st.st_mtim.tv_sec == cfg->cfg_mtime.tv_sec &&
+        st.st_mtim.tv_nsec == cfg->cfg_mtime.tv_nsec &&
+        st.st_size == cfg->cfg_size &&
+        st.st_ino == cfg->cfg_ino) {
+        return 0;
+    }
+
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+
+    char line[256];
+    int updated = 0;
+    while (fgets(line, sizeof(line), f)) {
+        char *s = trim_ws(line);
+        if (*s == '\0' || *s == '#') continue;
+
+        char *eq = strchr(s, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        char *key = trim_ws(s);
+        char *val = trim_ws(eq + 1);
+        if (*val == '\0') continue;
+
+        if (strcmp(key, "lat") == 0 || strcmp(key, "astro_lat") == 0) {
+            errno = 0;
+            char *end = NULL;
+            double v = strtod(val, &end);
+            if (errno == 0 && end && *end == '\0' && isfinite(v) && v >= -90.0 && v <= 90.0) {
+                cfg->lat_deg = v;
+                updated = 1;
+            }
+        } else if (strcmp(key, "lon") == 0 || strcmp(key, "astro_lon") == 0) {
+            errno = 0;
+            char *end = NULL;
+            double v = strtod(val, &end);
+            if (errno == 0 && end && *end == '\0' && isfinite(v) && v >= -180.0 && v <= 180.0) {
+                cfg->lon_deg = v;
+                updated = 1;
+            }
+        } else if (strcmp(key, "tz") == 0 || strcmp(key, "astro_tz") == 0) {
+            errno = 0;
+            char *end = NULL;
+            long v = strtol(val, &end, 10);
+            if (errno == 0 && end && *end == '\0') {
+                cfg->tz_offset_min = (int)v;
+                updated = 1;
+            }
+        } else if (strcmp(key, "epoch") == 0 || strcmp(key, "astro_epoch") == 0) {
+            errno = 0;
+            char *end = NULL;
+            long long v = strtoll(val, &end, 10);
+            if (errno == 0 && end && *end == '\0') {
+                cfg->base_epoch = (int64_t)v;
+                clock_gettime(CLOCK_MONOTONIC, &cfg->mono_start);
+                updated = 1;
+            }
+        }
+    }
+    fclose(f);
+
+    cfg->cfg_has_file = 1;
+    cfg->cfg_mtime = st.st_mtim;
+    cfg->cfg_size = st.st_size;
+    cfg->cfg_ino = st.st_ino;
+    return updated;
 }
 
 static int64_t current_epoch(const BootConfig *cfg) {
@@ -580,9 +675,11 @@ int main(int argc, char **argv) {
     (void)argc; (void)argv;
     signal(SIGINT, on_sig);
     signal(SIGTERM, on_sig);
+    signal(SIGHUP, on_hup);
 
     BootConfig cfg;
     parse_cmdline(&cfg);
+    parse_config_file(&cfg, CONFIG_PATH, 1);
 
     const char *eph_path = "/usr/share/ephemera/eph-1as.bin";
     int eph_ok = (eph_load_file(eph_path) == 0);
@@ -631,6 +728,12 @@ int main(int argc, char **argv) {
     char cached_ecl_str[64] = {0};
 
     while (g_running) {
+        int force = 0;
+        if (g_reload) {
+            g_reload = 0;
+            force = 1;
+        }
+        parse_config_file(&cfg, CONFIG_PATH, force);
         render_frame(&fb, &cfg, eph_ok, &cached_ecl_jd, cached_ecl_str, sizeof(cached_ecl_str));
         sleep(1);
     }
