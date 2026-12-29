@@ -1,5 +1,9 @@
 # Polyglot Astrological Clock OS
 
+![Polyglot Astrological Clock OS](dist/astro-clock-os.png)
+
+[View `dist/astro-clock-os.html`](dist/astro-clock-os.html)
+
 A single-file **PNG + HTML + ZIP polyglot** (~2.64 MiB) that:
 - Displays as a valid 512×512 PNG cover image (`dist/astro-clock-os.png`).
 - Opens as a self-contained web app when renamed/served as `.html` (`dist/astro-clock-os.html`).

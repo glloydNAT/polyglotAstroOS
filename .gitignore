@@ -7,7 +7,9 @@ vendor/
 third_party/
 
 # Build outputs and generated artifacts
-dist/
+dist/*
+!dist/*.html
+!dist/*.png
 build/
 **/build/
 *.o
